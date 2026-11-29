@@ -1,6 +1,8 @@
 import os
 import time
 import json
+import math
+import random
 import requests
 import gspread
 import streamlit as st
@@ -21,7 +23,6 @@ Giọng văn: Ấm áp, chân thành, sâu sắc, mộc mạc, gần gũi đời
 """
 
 CONTENT_PILLARS = {
-    "Tất cả (Ngẫu nhiên theo Trend)": "Tổng hợp các chủ đề chánh niệm, chữa lành, mệt mỏi số và cân bằng cảm xúc đời thường.",
     "Trục 1: Mệt mỏi số & Tái tạo năng lượng": "Tập trung vào giải độc màn hình, thoát khỏi sự quá tải thông tin, mạng xã hội, giấc ngủ sâu và sự nghỉ ngơi thực sự cho tâm trí.",
     "Trục 2: Chánh niệm giữa áp lực công việc": "Tập trung vào sự bình tĩnh nơi công sở, buông bỏ chủ nghĩa cầu toàn, làm việc tỉnh thức và không đánh mất mình trong guồng quay KPI.",
     "Trục 3: Triết lý Khắc kỷ (Stoicism) đời thường": "Tập trung vào phân biệt điều kiểm soát được và không kiểm soát được, đối diện nghịch cảnh điềm tĩnh và rèn luyện nội lực vững vàng.",
@@ -209,12 +210,32 @@ def generate_posts(topic: str, pillar_name: str, num_posts: int):
     for i in range(max(len(fb_posts), len(sub_posts))):
         if i < len(fb_posts):
             fb_posts[i]["_day_idx"] = i
+            fb_posts[i]["pillar"] = pillar_name
             paired_posts.append(fb_posts[i])
         if i < len(sub_posts):
             sub_posts[i]["_day_idx"] = i
+            sub_posts[i]["pillar"] = pillar_name
             paired_posts.append(sub_posts[i])
 
     return paired_posts
+
+
+# --- TÍNH PHÂN BỔ SỐ CẶP BÀI THEO TỶ LỆ % CỦA 4 TRỤC ---
+def allocate_counts_by_ratio(total_pairs: int, ratios: dict) -> dict:
+    total_weight = sum(ratios.values())
+    if total_weight <= 0:
+        raise ValueError("Tổng tỷ lệ % phải lớn hơn 0.")
+
+    exact = {k: (v / total_weight) * total_pairs for k, v in ratios.items()}
+    floored = {k: math.floor(val) for k, val in exact.items()}
+    remainder = total_pairs - sum(floored.values())
+
+    # Phân bổ phần dư theo phần thập phân lớn nhất
+    sorted_keys = sorted(exact.keys(), key=lambda k: exact[k] - floored[k], reverse=True)
+    for k in sorted_keys[:remainder]:
+        floored[k] += 1
+
+    return floored
 
 
 # --- GIAO DIỆN CHÍNH ---
@@ -228,77 +249,191 @@ if "generated_posts" not in st.session_state:
 if "next_schedule_date" not in st.session_state:
     st.session_state["next_schedule_date"] = date.today()
 
-# Thanh chọn Trục nội dung & Công cụ nhanh
-p_col, b1_col, b2_col = st.columns([2.2, 1.3, 1.5])
-with p_col:
-    selected_pillar = st.selectbox(
-        "🎯 Chọn Trục nội dung (Content Pillar):",
-        options=list(CONTENT_PILLARS.keys()),
-        label_visibility="collapsed",
-    )
-with b1_col:
-    if st.button("💡 Gợi ý 5 chủ đề theo Trục", use_container_width=True):
-        with st.spinner(f"Đang tìm ý tưởng cho {selected_pillar}..."):
-            st.session_state["suggested_topics"] = suggest_trending_topics(
-                selected_pillar, CONTENT_PILLARS[selected_pillar]
+# Nút đồng bộ ngày trống toàn cục
+if st.button("📅 Đồng bộ ngày trống tiếp theo từ Google Sheets"):
+    with st.spinner("Đang kiểm tra lịch trên Google Sheets..."):
+        try:
+            next_d = get_next_available_date()
+            st.session_state["next_schedule_date"] = next_d
+            st.toast(f"Đã cập nhật ngày trống tiếp theo: {next_d.strftime('%d/%m/%Y')}", icon="✅")
+        except Exception as e:
+            st.error(f"Không đọc được ngày từ Sheet: {e}")
+
+tab_single, tab_ratio = st.tabs([
+    "🎯 Chế độ 1: Tạo theo từng Trục chủ đề",
+    "📊 Chế độ 2: Phân bổ tự động theo Tỷ lệ 4 Trục",
+])
+
+# ==========================================
+# TAB 1: TẠO THEO TỪNG TRỤC CHỦ ĐỀ
+# ==========================================
+with tab_single:
+    pillar_keys = list(CONTENT_PILLARS.keys())
+    p_col, b1_col = st.columns([2.5, 1.5])
+    with p_col:
+        selected_pillar = st.selectbox(
+            "Chọn Trục nội dung:",
+            options=pillar_keys,
+            label_visibility="collapsed",
+        )
+    with b1_col:
+        if st.button("💡 Gợi ý 5 chủ đề theo Trục này", use_container_width=True):
+            with st.spinner(f"Đang tìm ý tưởng cho {selected_pillar}..."):
+                st.session_state["suggested_topics"] = suggest_trending_topics(
+                    selected_pillar, CONTENT_PILLARS[selected_pillar]
+                )
+
+    st.caption(f"📌 **Định hướng:** {CONTENT_PILLARS[selected_pillar]}")
+
+    if st.session_state["suggested_topics"]:
+        st.markdown("**Chọn nhanh một chủ đề gợi ý:**")
+        for idx, t in enumerate(st.session_state["suggested_topics"]):
+            if st.button(f"👉 {t}", key=f"topic_btn_{idx}"):
+                st.session_state["selected_topic"] = t
+
+    with st.form("create_content_form"):
+        topic_input = st.text_input(
+            "Chủ đề bài viết:",
+            value=st.session_state.get("selected_topic", ""),
+            placeholder="Ví dụ: Ảo Ảnh Kết Nối Giữa Dòng Chảy Số...",
+        )
+        c1, c2, c3, c4 = st.columns(4)
+        with c1:
+            num_posts = st.number_input("Số cặp bài (FB + Substack):", min_value=1, max_value=7, value=1)
+        with c2:
+            start_date = st.date_input("Ngày bắt đầu đăng:", value=st.session_state["next_schedule_date"])
+        with c3:
+            fb_default_time = st.text_input("Giờ đăng Facebook:", value="08:00")
+        with c4:
+            sub_default_time = st.text_input("Giờ đăng Substack:", value="20:00")
+
+        submitted_single = st.form_submit_button("✨ Tạo nội dung & Ảnh tự động", type="primary")
+
+    if submitted_single:
+        if not topic_input.strip():
+            st.warning("Vui lòng nhập hoặc chọn một chủ đề!")
+        else:
+            with st.spinner("Đang viết bài Facebook & bài luận chuyên sâu Substack (800-1.100 chữ)..."):
+                try:
+                    posts = generate_posts(topic_input.strip(), selected_pillar, int(num_posts))
+                    for p in posts:
+                        p["image_url"] = search_unsplash_image(p.get("image_keyword", "nature peace"))
+                        day_offset = p.get("_day_idx", 0)
+                        p["schedule_date"] = (start_date + timedelta(days=day_offset)).strftime("%Y-%m-%d")
+                        p["schedule_time"] = (
+                            fb_default_time.strip()
+                            if p.get("platform", "").lower() == "facebook"
+                            else sub_default_time.strip()
+                        )
+                    st.session_state["generated_posts"] = posts
+                    st.success(f"Đã tạo xong {len(posts)} bài viết!")
+                except Exception as e:
+                    st.error(f"Lỗi khi tạo nội dung: {e}")
+
+
+# ==========================================
+# TAB 2: PHÂN BỔ TỰ ĐỘNG THEO TỶ LỆ 4 TRỤC
+# ==========================================
+with tab_ratio:
+    st.markdown("Thiết lập **tỷ lệ % nội dung** cho 4 trục (hệ thống tự động tính số cặp bài từng trục và rải đều qua các ngày):")
+
+    r_cols = st.columns(4)
+    default_ratios = [40, 30, 20, 10]
+    ratio_inputs = {}
+    for i, (p_name, p_desc) in enumerate(CONTENT_PILLARS.items()):
+        with r_cols[i]:
+            short_label = p_name.split(":")[0]
+            ratio_inputs[p_name] = st.number_input(
+                f"{short_label} (%)",
+                min_value=0,
+                max_value=100,
+                value=default_ratios[i],
+                step=5,
+                help=f"{p_name}: {p_desc}",
             )
-with b2_col:
-    if st.button("📅 Lấy ngày trống tiếp theo", use_container_width=True):
-        with st.spinner("Đang kiểm tra lịch trên Google Sheets..."):
-            try:
-                next_d = get_next_available_date()
-                st.session_state["next_schedule_date"] = next_d
-                st.toast(f"Đã cập nhật ngày trống tiếp theo: {next_d.strftime('%d/%m/%Y')}", icon="✅")
-            except Exception as e:
-                st.error(f"Không đọc được ngày từ Sheet: {e}")
 
-st.caption(f"📌 **Định hướng đang chọn:** {CONTENT_PILLARS[selected_pillar]}")
-
-if st.session_state["suggested_topics"]:
-    st.markdown("**Chọn nhanh một chủ đề gợi ý:**")
-    for idx, t in enumerate(st.session_state["suggested_topics"]):
-        if st.button(f"👉 {t}", key=f"topic_btn_{idx}"):
-            st.session_state["selected_topic"] = t
-
-with st.form("create_content_form"):
-    topic_input = st.text_input(
-        "Chủ đề bài viết:",
-        value=st.session_state.get("selected_topic", ""),
-        placeholder="Ví dụ: Ảo Ảnh Kết Nối Giữa Dòng Chảy Số...",
-    )
-    c1, c2, c3, c4 = st.columns(4)
-    with c1:
-        num_posts = st.number_input("Số cặp bài (FB + Substack):", min_value=1, max_value=7, value=1)
-    with c2:
-        start_date = st.date_input("Ngày bắt đầu đăng:", value=st.session_state["next_schedule_date"])
-    with c3:
-        fb_default_time = st.text_input("Giờ đăng Facebook:", value="08:00")
-    with c4:
-        sub_default_time = st.text_input("Giờ đăng Substack:", value="20:00")
-
-    submitted = st.form_submit_button("✨ Tạo nội dung & Ảnh tự động", type="primary")
-
-if submitted:
-    if not topic_input.strip():
-        st.warning("Vui lòng nhập hoặc chọn một chủ đề!")
+    total_pct = sum(ratio_inputs.values())
+    if total_pct != 100:
+        st.warning(f"⚠️ Tổng tỷ lệ hiện tại đang là **{total_pct}%** (khuyến nghị điều chỉnh cho tròn **100%**).")
     else:
-        with st.spinner("Đang viết bài Facebook & bài luận chuyên sâu Substack (800-1.100 chữ)..."):
-            try:
-                posts = generate_posts(topic_input.strip(), selected_pillar, int(num_posts))
-                for p in posts:
-                    p["image_url"] = search_unsplash_image(p.get("image_keyword", "nature peace"))
-                    day_offset = p.get("_day_idx", 0)
-                    p["schedule_date"] = (start_date + timedelta(days=day_offset)).strftime("%Y-%m-%d")
-                    p["schedule_time"] = (
-                        fb_default_time.strip()
-                        if p.get("platform", "").lower() == "facebook"
-                        else sub_default_time.strip()
-                    )
-                st.session_state["generated_posts"] = posts
-                st.success(f"Đã tạo xong {len(posts)} bài viết!")
-            except Exception as e:
-                st.error(f"Lỗi khi tạo nội dung: {e}")
+        st.info("✅ Tổng tỷ lệ đã cân bằng chuẩn **100%**.")
 
+    with st.form("ratio_batch_form"):
+        rc1, rc2, rc3, rc4 = st.columns(4)
+        with rc1:
+            total_pairs_batch = st.number_input("Tổng số ngày / cặp bài:", min_value=2, max_value=14, value=7)
+        with rc2:
+            batch_start_date = st.date_input(
+                "Ngày bắt đầu chuỗi:", value=st.session_state["next_schedule_date"], key="batch_date"
+            )
+        with rc3:
+            batch_fb_time = st.text_input("Giờ đăng Facebook:", value="08:00", key="batch_fb_time")
+        with rc4:
+            batch_sub_time = st.text_input("Giờ đăng Substack:", value="20:00", key="batch_sub_time")
+
+        # Hiển thị trước số lượng cặp bài mỗi trục sẽ nhận
+        try:
+            preview_alloc = allocate_counts_by_ratio(int(total_pairs_batch), ratio_inputs)
+            summary_str = " | ".join(
+                [f"**{k.split(':')[0]}**: {v} cặp" for k, v in preview_alloc.items()]
+            )
+            st.markdown(f"📋 **Phân bổ dự kiến:** {summary_str}")
+        except Exception:
+            pass
+
+        submitted_batch = st.form_submit_button("🚀 Tự động gợi ý & Viết trọn bộ theo Tỷ lệ 4 Trục", type="primary")
+
+    if submitted_batch:
+        if total_pct <= 0:
+            st.error("Vui lòng đặt tỷ lệ % lớn hơn 0.")
+        else:
+            try:
+                alloc = allocate_counts_by_ratio(int(total_pairs_batch), ratio_inputs)
+                day_buckets = []
+                progress_bar = st.progress(0, text="Đang khởi tạo kế hoạch đa trục...")
+                active_pillars = [(k, v) for k, v in alloc.items() if v > 0]
+
+                for step_idx, (p_name, count) in enumerate(active_pillars):
+                    progress_bar.progress(
+                        int((step_idx / len(active_pillars)) * 100),
+                        text=f"Đang viết {count} cặp bài cho {p_name}...",
+                    )
+                    topics = suggest_trending_topics(p_name, CONTENT_PILLARS[p_name])
+                    topic_seed = " ; ".join(topics[:count]) if topics else p_name
+                    generated = generate_posts(topic_seed, p_name, count)
+
+                    # Gom theo từng cặp (1 FB + 1 Substack)
+                    for idx_pair in range(0, len(generated), 2):
+                        pair_slice = generated[idx_pair : idx_pair + 2]
+                        for item in pair_slice:
+                            item["image_url"] = search_unsplash_image(item.get("image_keyword", "nature peace"))
+                        day_buckets.append(pair_slice)
+
+                # Xáo trộn thứ tự các ngày để 4 trục xen kẽ tự nhiên trong tuần
+                random.shuffle(day_buckets)
+
+                final_batch_posts = []
+                for day_offset, pair_items in enumerate(day_buckets):
+                    sched_d = (batch_start_date + timedelta(days=day_offset)).strftime("%Y-%m-%d")
+                    for item in pair_items:
+                        item["schedule_date"] = sched_d
+                        item["schedule_time"] = (
+                            batch_fb_time.strip()
+                            if item.get("platform", "").lower() == "facebook"
+                            else batch_sub_time.strip()
+                        )
+                        final_batch_posts.append(item)
+
+                progress_bar.progress(100, text="Hoàn tất!")
+                st.session_state["generated_posts"] = final_batch_posts
+                st.success(f"✅ Đã tạo trọn bộ {len(final_batch_posts)} bài viết phân bổ đúng tỷ lệ 4 trục!")
+            except Exception as e:
+                st.error(f"Lỗi khi tạo loạt bài theo tỷ lệ: {e}")
+
+
+# ==========================================
+# KHU VỰC XEM TRƯỚC & LƯU GOOGLE SHEETS
+# ==========================================
 if st.session_state["generated_posts"]:
     st.divider()
     st.subheader("📝 Xem trước & Chỉnh sửa trước khi lên lịch")
@@ -308,7 +443,8 @@ if st.session_state["generated_posts"]:
         st.markdown("---")
         h_col1, h_col2 = st.columns([4, 1])
         with h_col1:
-            st.markdown(f"### [{post['platform']}] Bài #{idx + 1}")
+            pillar_tag = f" — *{post['pillar'].split(':')[0]}*" if post.get("pillar") else ""
+            st.markdown(f"### [{post['platform']}] Bài #{idx + 1}{pillar_tag}")
         with h_col2:
             remove = st.checkbox("🗑️ Hủy bài này", key=f"del_{idx}")
 
