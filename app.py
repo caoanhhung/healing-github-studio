@@ -182,10 +182,10 @@ def _parse_json_safe(raw_text: str):
     return json.loads(cleaned, strict=False)
 
 
-# --- TẠO NỘI DUNG TÁCH RIÊNG FACEBOOK & SUBSTACK (CÓ CẬP NHẬT PROGRESS BAR LIÊN TỤC) ---
+# --- TẠO NỘI DUNG TÁCH RIÊNG FACEBOOK & SUBSTACK ---
 def generate_posts(topic: str, pillar_name: str, num_posts: int, progress_cb=None):
     all_paired = []
-    chunk_size = 2  # Chia lô nhỏ 2 cặp/lần để thanh tiến trình cập nhật liên tục mỗi vài giây
+    chunk_size = 2
     remaining = num_posts
     day_counter = 0
 
@@ -198,7 +198,6 @@ def generate_posts(topic: str, pillar_name: str, num_posts: int, progress_cb=Non
                 batch_n * 0.35,
             )
 
-        # 1. Lệnh gọi riêng cho Facebook (180 - 250 chữ)
         fb_prompt = f"""
         {BRAND_PROMPT}
         Trục nội dung định hướng: {pillar_name}
@@ -218,7 +217,6 @@ def generate_posts(topic: str, pillar_name: str, num_posts: int, progress_cb=Non
                 batch_n * 0.65,
             )
 
-        # 2. Lệnh gọi riêng cho Substack (bắt buộc 800 - 1.100 chữ)
         sub_prompt = f"""
         {BRAND_PROMPT}
         Trục nội dung định hướng: {pillar_name}
@@ -350,14 +348,13 @@ with tab_single:
             st.warning("Vui lòng nhập hoặc chọn một chủ đề!")
         else:
             progress_bar = st.progress(0, text="🚀 Bắt đầu khởi tạo nội dung...")
-            completed_units = 0.0
+            progress_state = {"done": 0.0}
             total_units = float(num_posts) + 0.5
 
             def on_single_progress(msg: str, delta: float):
-                nonlocal completed_units
-                pct = min(95, int((completed_units / total_units) * 100))
+                pct = min(95, int((progress_state["done"] / total_units) * 100))
                 progress_bar.progress(pct, text=f"{pct}% — {msg}")
-                completed_units += delta
+                progress_state["done"] += delta
 
             try:
                 posts = generate_posts(topic_input.strip(), selected_pillar, int(num_posts), on_single_progress)
@@ -438,14 +435,13 @@ with tab_ratio:
                 active_pillars = [(k, v) for k, v in alloc.items() if v > 0]
 
                 total_units = float(total_pairs_batch) + len(active_pillars) * 0.25 + 1.0
-                completed_units = 0.0
+                progress_state_batch = {"done": 0.0}
                 progress_bar = st.progress(0, text="0% — 🚀 Đang khởi tạo kế hoạch đa trục...")
 
                 def on_batch_progress(msg: str, delta: float):
-                    nonlocal completed_units
-                    pct = min(90, int((completed_units / total_units) * 100))
+                    pct = min(90, int((progress_state_batch["done"] / total_units) * 100))
                     progress_bar.progress(pct, text=f"{pct}% — {msg}")
-                    completed_units += delta
+                    progress_state_batch["done"] += delta
 
                 for p_name, count in active_pillars:
                     on_batch_progress(f"💡 Đang lên ý tưởng chủ đề cho {p_name}...", 0.25)
