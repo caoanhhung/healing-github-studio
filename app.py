@@ -122,18 +122,15 @@ if app_password:
 
 # --- KẾT NỐI GOOGLE SHEETS ---
 def get_gsheet():
-    scopes = [
-        "[https://www.googleapis.com/auth/spreadsheets](https://www.googleapis.com/auth/spreadsheets)",
-        "[https://www.googleapis.com/auth/drive](https://www.googleapis.com/auth/drive)",
-    ]
     creds_raw = get_secret("GOOGLE_CREDENTIALS_JSON")
     if not creds_raw:
         raise ValueError("Chưa cấu hình GOOGLE_CREDENTIALS_JSON trong Secrets.")
-    creds = Credentials.from_service_account_info(json.loads(creds_raw), scopes=scopes)
-    client = gspread.authorize(creds)
+    creds_dict = json.loads(creds_raw, strict=False)
+    if "private_key" in creds_dict:
+        creds_dict["private_key"] = creds_dict["private_key"].replace("\\n", "\n")
+    client = gspread.service_account_from_dict(creds_dict)
     sheet_id = get_secret("GOOGLE_SHEET_ID")
     return client.open_by_key(sheet_id).sheet1
-
 
 # --- TỰ ĐỘNG LẤY NGÀY TRỐNG TIẾP THEO TỪ GOOGLE SHEETS ---
 def get_next_available_date() -> date:
