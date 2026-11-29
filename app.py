@@ -1,4 +1,6 @@
 import os
+import re
+import ast
 import time
 import json
 import math
@@ -40,7 +42,7 @@ def get_secret(key: str, default: str = "") -> str:
     return os.getenv(key, default).strip()
 
 
-# --- GỌI GEMINI THÔNG MINH (TỰ ĐỘNG RETRY & FALLBACK KHI GẶP LỖI 503) ---
+# --- GỌI GEMINI THÔNG MINH (TỰ ĐỘNG RETRY & FALLBACK KHI GẶP LỖI 503/404/429) ---
 def call_gemini_with_fallback(prompt: str) -> str:
     api_key = get_secret("GEMINI_API_KEY")
     client = genai.Client(api_key=api_key)
@@ -65,6 +67,44 @@ def call_gemini_with_fallback(prompt: str) -> str:
 
     raise last_error
 
+
+# --- BÓC TÁCH & TỰ SỬA JSON ĐA TẦNG ---
+def _parse_json_safe(raw_text: str):
+    cleaned = raw_text.strip()
+    if cleaned.startswith("```"):
+        cleaned = cleaned.split("\n", 1)[-1]
+    if cleaned.endswith("```"):
+        cleaned = cleaned.rsplit("```", 1)[0]
+    cleaned = cleaned.strip()
+
+    start = cleaned.find("[")
+    end = cleaned.rfind("]")
+    if start != -1 and end != -1:
+        cleaned = cleaned[start : end + 1]
+
+    # Xóa dấu phẩy thừa trước dấu ] hoặc }
+    cleaned = re.sub(r",\s*([\]}])", r"\1", cleaned)
+
+    try:
+        return json.loads(cleaned, strict=False)
+    except Exception:
+        return ast.literal_eval(cleaned)
+
+
+def _generate_json_with_retry(prompt: str, max_retries: int = 3):
+    last_err = None
+    for attempt in range(max_retries):
+        try:
+            raw = call_gemini_with_fallback(prompt)
+            data = _parse_json_safe(raw)
+            if isinstance(data, list) and len(data) > 0:
+                return data
+        except Exception as e:
+            last_err = e
+            time.sleep(1.5 * (attempt + 1))
+    raise last_err
+
+
 # --- KHÓA BẢO MẬT GIAO DIỆN ---
 app_password = get_secret("APP_PASSWORD")
 if app_password:
@@ -83,8 +123,8 @@ if app_password:
 # --- KẾT NỐI GOOGLE SHEETS ---
 def get_gsheet():
     scopes = [
-        "https://www.googleapis.com/auth/spreadsheets",
-        "https://www.googleapis.com/auth/drive",
+        "[https://www.googleapis.com/auth/spreadsheets](https://www.googleapis.com/auth/spreadsheets)",
+        "[https://www.googleapis.com/auth/drive](https://www.googleapis.com/auth/drive)",
     ]
     creds_raw = get_secret("GOOGLE_CREDENTIALS_JSON")
     if not creds_raw:
@@ -119,7 +159,7 @@ def search_unsplash_image(keyword: str) -> str:
     if not access_key:
         return ""
     try:
-        url = "https://api.unsplash.com/photos/random"
+        url = "[https://api.unsplash.com/photos/random](https://api.unsplash.com/photos/random)"
         params = {
             "query": keyword or "peaceful nature sunlight",
             "orientation": "landscape",
@@ -166,21 +206,6 @@ def suggest_trending_topics(pillar_name: str, pillar_desc: str, count: int = 5):
         return []
 
 
-# --- BÓC TÁCH JSON AN TOÀN ---
-def _parse_json_safe(raw_text: str):
-    cleaned = raw_text.strip()
-    if cleaned.startswith("```"):
-        cleaned = cleaned.split("\n", 1)[-1]
-    if cleaned.endswith("```"):
-        cleaned = cleaned.rsplit("```", 1)[0]
-    cleaned = cleaned.strip()
-    start = cleaned.find("[")
-    end = cleaned.rfind("]")
-    if start != -1 and end != -1:
-        cleaned = cleaned[start : end + 1]
-    return json.loads(cleaned, strict=False)
-
-
 # --- TẠO NỘI DUNG TÁCH RIÊNG FACEBOOK & SUBSTACK ---
 def generate_posts(topic: str, pillar_name: str, num_posts: int, progress_cb=None):
     all_paired = []
@@ -205,10 +230,10 @@ def generate_posts(topic: str, pillar_name: str, num_posts: int, progress_cb=Non
         Yêu cầu:
         - Độ dài mỗi bài: 180 - 250 chữ, chia 3-4 đoạn ngắn dễ đọc trên điện thoại.
         - Kết thúc bằng 1 câu hỏi nhẹ nhàng gợi mở tương tác.
-        - Trả về CHỈ mảng JSON hợp lệ (không thêm lời dẫn) gồm {batch_n} phần tử theo cấu trúc:
+        - BẮT BUỘC trả về CHỈ một mảng JSON hợp lệ (tên thuộc tính và chuỗi dùng dấu ngoặc kép chuẩn JSON, không thêm lời dẫn) gồm {batch_n} phần tử theo cấu trúc:
           [{{"platform": "Facebook", "title": "Tiêu đề ngắn gọn", "hook": "Câu mở đầu chạm cảm xúc", "content": "Nội dung bài Facebook", "tags": "#CaoAnhHungHealing #ChuaLanh #ChanhNiem", "image_keyword": "2-3 từ khóa tiếng Anh tìm ảnh thiên nhiên"}}]
         """
-        fb_posts = _parse_json_safe(call_gemini_with_fallback(fb_prompt))
+        fb_posts = _generate_json_with_retry(fb_prompt)
 
         if progress_cb:
             progress_cb(
@@ -228,17 +253,17 @@ def generate_posts(topic: str, pillar_name: str, num_posts: int, progress_cb=Non
           2. NHÌN SÂU VÀO GỐC RỄ: Phân tích tâm lý hoặc triết lý sống (chánh niệm / Stoicism) đằng sau vấn đề một cách thấu cảm.
           3. ĐIỂM TỰA BÌNH YÊN: Góc nhìn chuyển hóa giúp người đọc thả lỏng và nhìn sự việc sáng suốt hơn.
           4. THỰC HÀNH NHỎ HÔM NAY: 1-2 gợi ý ứng dụng thực tế ngay trong ngày và lời chào ấm áp từ Cao Anh Hùng.
-        - Trả về CHỈ mảng JSON hợp lệ (không thêm lời dẫn) gồm {batch_n} phần tử theo cấu trúc:
+        - BẮT BUỘC trả về CHỈ một mảng JSON hợp lệ (tên thuộc tính và chuỗi dùng dấu ngoặc kép chuẩn JSON, không thêm lời dẫn) gồm {batch_n} phần tử theo cấu trúc:
           [{{"platform": "Substack", "title": "Tiêu đề giàu chất văn", "hook": "Subtitle 1-2 dòng gợi mở sâu sắc", "content": "Nội dung đầy đủ 800-1100 chữ", "tags": "", "image_keyword": "2-3 từ khóa tiếng Anh tìm ảnh thiên nhiên"}}]
         """
-        sub_posts = _parse_json_safe(call_gemini_with_fallback(sub_prompt))
+        sub_posts = _generate_json_with_retry(sub_prompt)
 
         for i in range(max(len(fb_posts), len(sub_posts))):
-            if i < len(fb_posts):
+            if i < len(fb_posts) and isinstance(fb_posts[i], dict):
                 fb_posts[i]["_day_idx"] = day_counter
                 fb_posts[i]["pillar"] = pillar_name
                 all_paired.append(fb_posts[i])
-            if i < len(sub_posts):
+            if i < len(sub_posts) and isinstance(sub_posts[i], dict):
                 sub_posts[i]["_day_idx"] = day_counter
                 sub_posts[i]["pillar"] = pillar_name
                 all_paired.append(sub_posts[i])
