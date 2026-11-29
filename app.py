@@ -3,7 +3,7 @@ import json
 import requests
 import gspread
 import streamlit as st
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from google import genai
 from google.oauth2.service_account import Credentials
 
@@ -59,6 +59,24 @@ def get_gsheet():
     return client.open_by_key(sheet_id).sheet1
 
 
+# --- TỰ ĐỘNG LẤY NGÀY TRỐNG TIẾP THEO TỪ GOOGLE SHEETS ---
+def get_next_available_date() -> date:
+    sheet = get_gsheet()
+    all_rows = sheet.get_all_values()
+    max_date = date.today() - timedelta(days=1)
+
+    for row in all_rows[1:]:
+        if len(row) > 1 and row[1].strip():
+            try:
+                d = datetime.strptime(row[1].strip(), "%Y-%m-%d").date()
+                if d > max_date:
+                    max_date = d
+            except ValueError:
+                continue
+
+    return max_date + timedelta(days=1)
+
+
 # --- TÌM ẢNH UNSPLASH ---
 def search_unsplash_image(keyword: str) -> str:
     access_key = get_secret("UNSPLASH_ACCESS_KEY")
@@ -105,7 +123,7 @@ def suggest_trending_topics():
         return []
 
 
-# --- BÓC TÁCH JSON AN TOÀN ---
+# --- BÓC TÁCH JSON AN TOÀN (XỬ LÝ CẢ XUỐNG DÒNG THẬT BÊN TRONG CHUỖI) ---
 def _parse_json_safe(raw_text: str):
     cleaned = raw_text.strip()
     if cleaned.startswith("```"):
@@ -117,7 +135,7 @@ def _parse_json_safe(raw_text: str):
     end = cleaned.rfind("]")
     if start != -1 and end != -1:
         cleaned = cleaned[start : end + 1]
-    return json.loads(cleaned)
+    return json.loads(cleaned, strict=False)
 
 
 # --- TẠO NỘI DUNG TÁCH RIÊNG FACEBOOK & SUBSTACK ---
@@ -184,10 +202,24 @@ if "suggested_topics" not in st.session_state:
     st.session_state["suggested_topics"] = []
 if "generated_posts" not in st.session_state:
     st.session_state["generated_posts"] = []
+if "next_schedule_date" not in st.session_state:
+    st.session_state["next_schedule_date"] = date.today()
 
-if st.button("💡 Gợi ý 5 chủ đề Trend hôm nay"):
-    with st.spinner("Đang phân tích xu hướng tâm lý..."):
-        st.session_state["suggested_topics"] = suggest_trending_topics()
+top_c1, top_c2, _ = st.columns([1.3, 1.5, 2])
+with top_c1:
+    if st.button("💡 Gợi ý 5 chủ đề Trend hôm nay"):
+        with st.spinner("Đang phân tích xu hướng tâm lý..."):
+            st.session_state["suggested_topics"] = suggest_trending_topics()
+
+with top_c2:
+    if st.button("📅 Lấy ngày trống tiếp theo từ Sheet"):
+        with st.spinner("Đang kiểm tra lịch trên Google Sheets..."):
+            try:
+                next_d = get_next_available_date()
+                st.session_state["next_schedule_date"] = next_d
+                st.toast(f"Đã cập nhật ngày trống tiếp theo: {next_d.strftime('%d/%m/%Y')}", icon="✅")
+            except Exception as e:
+                st.error(f"Không đọc được ngày từ Sheet: {e}")
 
 if st.session_state["suggested_topics"]:
     st.markdown("**Chọn nhanh một chủ đề gợi ý:**")
@@ -203,9 +235,9 @@ with st.form("create_content_form"):
     )
     c1, c2, c3, c4 = st.columns(4)
     with c1:
-        num_posts = st.number_input("Số cặp bài (FB + Substack):", min_value=1, max_value=5, value=1)
+        num_posts = st.number_input("Số cặp bài (FB + Substack):", min_value=1, max_value=7, value=1)
     with c2:
-        start_date = st.date_input("Ngày bắt đầu đăng:", value=date.today())
+        start_date = st.date_input("Ngày bắt đầu đăng:", value=st.session_state["next_schedule_date"])
     with c3:
         fb_default_time = st.text_input("Giờ đăng Facebook:", value="08:00")
     with c4:
@@ -300,6 +332,8 @@ if st.session_state["generated_posts"]:
                             p["image_url"],
                         ])
                     sheet.append_rows(rows_to_append)
+                    # Tự động cộng tiếp ngày trống cho lần tạo kế tiếp
+                    st.session_state["next_schedule_date"] = get_next_available_date()
                     st.success(f"✅ Đã lưu thành công {len(rows_to_append)} bài lên Google Sheets!")
                     st.session_state["generated_posts"] = []
                 except Exception as e:
