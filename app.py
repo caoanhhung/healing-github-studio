@@ -133,25 +133,26 @@ def search_unsplash_image(keyword: str) -> str:
     return ""
 
 
-# --- GỢI Ý 5 CHỦ ĐỀ THEO TRỤC NỘI DUNG ---
-def suggest_trending_topics(pillar_name: str, pillar_desc: str):
+# --- GỢI Ý CHỦ ĐỀ THEO TRỤC NỘI DUNG ---
+def suggest_trending_topics(pillar_name: str, pillar_desc: str, count: int = 5):
     today_str = date.today().strftime("%d/%m/%Y")
+    num_ideas = max(5, count)
     prompt = f"""
     Hôm nay là ngày {today_str}. Hãy đóng vai chuyên gia tâm lý và người sáng tạo nội dung chánh niệm cho thương hiệu 'Cao Anh Hùng Healing'.
-    Hãy đề xuất 5 ý tưởng chủ đề bài viết sâu sắc, chạm cảm xúc, BÁM SÁT định hướng sau:
+    Hãy đề xuất {num_ideas} ý tưởng chủ đề bài viết sâu sắc, chạm cảm xúc, BÁM SÁT định hướng sau:
     - Trục nội dung: {pillar_name}
     - Trọng tâm khai thác: {pillar_desc}
 
-    Yêu cầu: Mỗi chủ đề viết thành một câu gợi mở ngắn gọn, giàu chất thơ (10-18 từ), không đánh số thứ tự, trả về đúng 5 dòng.
+    Yêu cầu: Mỗi chủ đề viết thành một câu gợi mở ngắn gọn, giàu chất thơ (10-18 từ), không đánh số thứ tự, trả về đúng {num_ideas} dòng.
     """
     try:
         raw_text = call_gemini_with_fallback(prompt)
         lines = [
-            line.strip().lstrip("-•*12345. ")
+            line.strip().lstrip("-•*1234567890. ")
             for line in raw_text.strip().splitlines()
             if line.strip()
         ]
-        return lines[:5]
+        return lines[:num_ideas]
     except Exception as e:
         st.error(f"Không thể lấy gợi ý lúc này: {e}")
         return []
@@ -174,50 +175,61 @@ def _parse_json_safe(raw_text: str):
 
 # --- TẠO NỘI DUNG TÁCH RIÊNG FACEBOOK & SUBSTACK ---
 def generate_posts(topic: str, pillar_name: str, num_posts: int):
-    # 1. Lệnh gọi riêng cho Facebook (180 - 250 chữ)
-    fb_prompt = f"""
-    {BRAND_PROMPT}
-    Trục nội dung định hướng: {pillar_name}
-    Chủ đề gốc: {topic}
-    Hãy viết CHÍNH XÁC {num_posts} bài đăng Facebook (mỗi bài khai thác một góc nhìn khác nhau).
-    Yêu cầu:
-    - Độ dài mỗi bài: 180 - 250 chữ, chia 3-4 đoạn ngắn dễ đọc trên điện thoại.
-    - Kết thúc bằng 1 câu hỏi nhẹ nhàng gợi mở tương tác.
-    - Trả về CHỈ mảng JSON hợp lệ (không thêm lời dẫn) gồm {num_posts} phần tử theo cấu trúc:
-      [{{"platform": "Facebook", "title": "Tiêu đề ngắn gọn", "hook": "Câu mở đầu chạm cảm xúc", "content": "Nội dung bài Facebook", "tags": "#CaoAnhHungHealing #ChuaLanh #ChanhNiem", "image_keyword": "2-3 từ khóa tiếng Anh tìm ảnh thiên nhiên"}}]
-    """
-    fb_posts = _parse_json_safe(call_gemini_with_fallback(fb_prompt))
+    # Chia nhỏ theo từng lô tối đa 4 cặp để tránh vượt giới hạn token khi tạo nhiều bài Substack dài
+    all_paired = []
+    chunk_size = 4
+    remaining = num_posts
+    day_counter = 0
 
-    # 2. Lệnh gọi riêng cho Substack (bắt buộc 800 - 1.100 chữ)
-    sub_prompt = f"""
-    {BRAND_PROMPT}
-    Trục nội dung định hướng: {pillar_name}
-    Chủ đề gốc: {topic}
-    Hãy viết CHÍNH XÁC {num_posts} bài bản tin chuyên sâu cho Substack (mỗi bài khai thác một khía cạnh khác nhau).
-    Yêu cầu BẮT BUỘC về độ dài và cấu trúc cho MỖI bài:
-    - Độ dài: BẮT BUỘC từ 800 đến 1.100 chữ (tuyệt đối không viết tóm tắt ngắn).
-    - Cấu trúc gồm 4 phần rõ ràng (dùng ký tự xuống dòng \\n\\n giữa các đoạn, mở đầu mỗi phần bằng tiêu đề phụ in hoa):
-      1. BỨC TRANH ĐỜI THƯỜNG: Một quan sát hoặc tình huống thực tế gần gũi khiến người đọc thấy chính mình trong đó.
-      2. NHÌN SÂU VÀO GỐC RỄ: Phân tích tâm lý hoặc triết lý sống (chánh niệm / Stoicism) đằng sau vấn đề một cách thấu cảm.
-      3. ĐIỂM TỰA BÌNH YÊN: Góc nhìn chuyển hóa giúp người đọc thả lỏng và nhìn sự việc sáng suốt hơn.
-      4. THỰC HÀNH NHỎ HÔM NAY: 1-2 gợi ý ứng dụng thực tế ngay trong ngày và lời chào ấm áp từ Cao Anh Hùng.
-    - Trả về CHỈ mảng JSON hợp lệ (không thêm lời dẫn) gồm {num_posts} phần tử theo cấu trúc:
-      [{{"platform": "Substack", "title": "Tiêu đề giàu chất văn", "hook": "Subtitle 1-2 dòng gợi mở sâu sắc", "content": "Nội dung đầy đủ 800-1100 chữ", "tags": "", "image_keyword": "2-3 từ khóa tiếng Anh tìm ảnh thiên nhiên"}}]
-    """
-    sub_posts = _parse_json_safe(call_gemini_with_fallback(sub_prompt))
+    while remaining > 0:
+        batch_n = min(chunk_size, remaining)
 
-    paired_posts = []
-    for i in range(max(len(fb_posts), len(sub_posts))):
-        if i < len(fb_posts):
-            fb_posts[i]["_day_idx"] = i
-            fb_posts[i]["pillar"] = pillar_name
-            paired_posts.append(fb_posts[i])
-        if i < len(sub_posts):
-            sub_posts[i]["_day_idx"] = i
-            sub_posts[i]["pillar"] = pillar_name
-            paired_posts.append(sub_posts[i])
+        # 1. Lệnh gọi riêng cho Facebook (180 - 250 chữ)
+        fb_prompt = f"""
+        {BRAND_PROMPT}
+        Trục nội dung định hướng: {pillar_name}
+        Chủ đề gốc: {topic}
+        Hãy viết CHÍNH XÁC {batch_n} bài đăng Facebook (mỗi bài khai thác một góc nhìn hoặc một chủ đề con khác nhau).
+        Yêu cầu:
+        - Độ dài mỗi bài: 180 - 250 chữ, chia 3-4 đoạn ngắn dễ đọc trên điện thoại.
+        - Kết thúc bằng 1 câu hỏi nhẹ nhàng gợi mở tương tác.
+        - Trả về CHỈ mảng JSON hợp lệ (không thêm lời dẫn) gồm {batch_n} phần tử theo cấu trúc:
+          [{{"platform": "Facebook", "title": "Tiêu đề ngắn gọn", "hook": "Câu mở đầu chạm cảm xúc", "content": "Nội dung bài Facebook", "tags": "#CaoAnhHungHealing #ChuaLanh #ChanhNiem", "image_keyword": "2-3 từ khóa tiếng Anh tìm ảnh thiên nhiên"}}]
+        """
+        fb_posts = _parse_json_safe(call_gemini_with_fallback(fb_prompt))
 
-    return paired_posts
+        # 2. Lệnh gọi riêng cho Substack (bắt buộc 800 - 1.100 chữ)
+        sub_prompt = f"""
+        {BRAND_PROMPT}
+        Trục nội dung định hướng: {pillar_name}
+        Chủ đề gốc: {topic}
+        Hãy viết CHÍNH XÁC {batch_n} bài bản tin chuyên sâu cho Substack (mỗi bài khai thác một khía cạnh hoặc một chủ đề con khác nhau).
+        Yêu cầu BẮT BUỘC về độ dài và cấu trúc cho MỖI bài:
+        - Độ dài: BẮT BUỘC từ 800 đến 1.100 chữ (tuyệt đối không viết tóm tắt ngắn).
+        - Cấu trúc gồm 4 phần rõ ràng (dùng ký tự xuống dòng \\n\\n giữa các đoạn, mở đầu mỗi phần bằng tiêu đề phụ in hoa):
+          1. BỨC TRANH ĐỜI THƯỜNG: Một quan sát hoặc tình huống thực tế gần gũi khiến người đọc thấy chính mình trong đó.
+          2. NHÌN SÂU VÀO GỐC RỄ: Phân tích tâm lý hoặc triết lý sống (chánh niệm / Stoicism) đằng sau vấn đề một cách thấu cảm.
+          3. ĐIỂM TỰA BÌNH YÊN: Góc nhìn chuyển hóa giúp người đọc thả lỏng và nhìn sự việc sáng suốt hơn.
+          4. THỰC HÀNH NHỎ HÔM NAY: 1-2 gợi ý ứng dụng thực tế ngay trong ngày và lời chào ấm áp từ Cao Anh Hùng.
+        - Trả về CHỈ mảng JSON hợp lệ (không thêm lời dẫn) gồm {batch_n} phần tử theo cấu trúc:
+          [{{"platform": "Substack", "title": "Tiêu đề giàu chất văn", "hook": "Subtitle 1-2 dòng gợi mở sâu sắc", "content": "Nội dung đầy đủ 800-1100 chữ", "tags": "", "image_keyword": "2-3 từ khóa tiếng Anh tìm ảnh thiên nhiên"}}]
+        """
+        sub_posts = _parse_json_safe(call_gemini_with_fallback(sub_prompt))
+
+        for i in range(max(len(fb_posts), len(sub_posts))):
+            if i < len(fb_posts):
+                fb_posts[i]["_day_idx"] = day_counter
+                fb_posts[i]["pillar"] = pillar_name
+                all_paired.append(fb_posts[i])
+            if i < len(sub_posts):
+                sub_posts[i]["_day_idx"] = day_counter
+                sub_posts[i]["pillar"] = pillar_name
+                all_paired.append(sub_posts[i])
+            day_counter += 1
+
+        remaining -= batch_n
+
+    return all_paired
 
 
 # --- TÍNH PHÂN BỔ SỐ CẶP BÀI THEO TỶ LỆ % CỦA 4 TRỤC ---
@@ -230,7 +242,6 @@ def allocate_counts_by_ratio(total_pairs: int, ratios: dict) -> dict:
     floored = {k: math.floor(val) for k, val in exact.items()}
     remainder = total_pairs - sum(floored.values())
 
-    # Phân bổ phần dư theo phần thập phân lớn nhất
     sorted_keys = sorted(exact.keys(), key=lambda k: exact[k] - floored[k], reverse=True)
     for k in sorted_keys[:remainder]:
         floored[k] += 1
@@ -248,14 +259,20 @@ if "generated_posts" not in st.session_state:
     st.session_state["generated_posts"] = []
 if "next_schedule_date" not in st.session_state:
     st.session_state["next_schedule_date"] = date.today()
+if "single_date" not in st.session_state:
+    st.session_state["single_date"] = st.session_state["next_schedule_date"]
+if "batch_date" not in st.session_state:
+    st.session_state["batch_date"] = st.session_state["next_schedule_date"]
 
-# Nút đồng bộ ngày trống toàn cục
+# Nút đồng bộ ngày trống toàn cục (cập nhật đồng thời cả 2 tab)
 if st.button("📅 Đồng bộ ngày trống tiếp theo từ Google Sheets"):
     with st.spinner("Đang kiểm tra lịch trên Google Sheets..."):
         try:
             next_d = get_next_available_date()
             st.session_state["next_schedule_date"] = next_d
-            st.toast(f"Đã cập nhật ngày trống tiếp theo: {next_d.strftime('%d/%m/%Y')}", icon="✅")
+            st.session_state["single_date"] = next_d
+            st.session_state["batch_date"] = next_d
+            st.success(f"✅ Đã đồng bộ ngày bắt đầu mới cho cả 2 chế độ: **{next_d.strftime('%d/%m/%Y')}**")
         except Exception as e:
             st.error(f"Không đọc được ngày từ Sheet: {e}")
 
@@ -280,7 +297,7 @@ with tab_single:
         if st.button("💡 Gợi ý 5 chủ đề theo Trục này", use_container_width=True):
             with st.spinner(f"Đang tìm ý tưởng cho {selected_pillar}..."):
                 st.session_state["suggested_topics"] = suggest_trending_topics(
-                    selected_pillar, CONTENT_PILLARS[selected_pillar]
+                    selected_pillar, CONTENT_PILLARS[selected_pillar], 5
                 )
 
     st.caption(f"📌 **Định hướng:** {CONTENT_PILLARS[selected_pillar]}")
@@ -301,7 +318,7 @@ with tab_single:
         with c1:
             num_posts = st.number_input("Số cặp bài (FB + Substack):", min_value=1, max_value=7, value=1)
         with c2:
-            start_date = st.date_input("Ngày bắt đầu đăng:", value=st.session_state["next_schedule_date"])
+            start_date = st.date_input("Ngày bắt đầu đăng:", key="single_date")
         with c3:
             fb_default_time = st.text_input("Giờ đăng Facebook:", value="08:00")
         with c4:
@@ -361,17 +378,14 @@ with tab_ratio:
     with st.form("ratio_batch_form"):
         rc1, rc2, rc3, rc4 = st.columns(4)
         with rc1:
-            total_pairs_batch = st.number_input("Tổng số ngày / cặp bài:", min_value=2, max_value=14, value=7)
+            total_pairs_batch = st.number_input("Tổng số ngày / cặp bài:", min_value=2, max_value=30, value=7)
         with rc2:
-            batch_start_date = st.date_input(
-                "Ngày bắt đầu chuỗi:", value=st.session_state["next_schedule_date"], key="batch_date"
-            )
+            batch_start_date = st.date_input("Ngày bắt đầu chuỗi:", key="batch_date")
         with rc3:
             batch_fb_time = st.text_input("Giờ đăng Facebook:", value="08:00", key="batch_fb_time")
         with rc4:
             batch_sub_time = st.text_input("Giờ đăng Substack:", value="20:00", key="batch_sub_time")
 
-        # Hiển thị trước số lượng cặp bài mỗi trục sẽ nhận
         try:
             preview_alloc = allocate_counts_by_ratio(int(total_pairs_batch), ratio_inputs)
             summary_str = " | ".join(
@@ -398,18 +412,16 @@ with tab_ratio:
                         int((step_idx / len(active_pillars)) * 100),
                         text=f"Đang viết {count} cặp bài cho {p_name}...",
                     )
-                    topics = suggest_trending_topics(p_name, CONTENT_PILLARS[p_name])
+                    topics = suggest_trending_topics(p_name, CONTENT_PILLARS[p_name], count)
                     topic_seed = " ; ".join(topics[:count]) if topics else p_name
                     generated = generate_posts(topic_seed, p_name, count)
 
-                    # Gom theo từng cặp (1 FB + 1 Substack)
                     for idx_pair in range(0, len(generated), 2):
                         pair_slice = generated[idx_pair : idx_pair + 2]
                         for item in pair_slice:
                             item["image_url"] = search_unsplash_image(item.get("image_keyword", "nature peace"))
                         day_buckets.append(pair_slice)
 
-                # Xáo trộn thứ tự các ngày để 4 trục xen kẽ tự nhiên trong tuần
                 random.shuffle(day_buckets)
 
                 final_batch_posts = []
@@ -501,7 +513,10 @@ if st.session_state["generated_posts"]:
                             p["image_url"],
                         ])
                     sheet.append_rows(rows_to_append)
-                    st.session_state["next_schedule_date"] = get_next_available_date()
+                    next_d = get_next_available_date()
+                    st.session_state["next_schedule_date"] = next_d
+                    st.session_state["single_date"] = next_d
+                    st.session_state["batch_date"] = next_d
                     st.success(f"✅ Đã lưu thành công {len(rows_to_append)} bài lên Google Sheets!")
                     st.session_state["generated_posts"] = []
                 except Exception as e:
