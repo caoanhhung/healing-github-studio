@@ -44,11 +44,11 @@ def get_secret(key: str, default: str = "") -> str:
 def call_gemini_with_fallback(prompt: str) -> str:
     api_key = get_secret("GEMINI_API_KEY")
     client = genai.Client(api_key=api_key)
-    models_to_try = ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
+    models_to_try = ["gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-pro"]
     last_error = None
 
     for model_name in models_to_try:
-        for attempt in range(2):
+        for attempt in range(3):
             try:
                 res = client.models.generate_content(
                     model=model_name,
@@ -58,13 +58,12 @@ def call_gemini_with_fallback(prompt: str) -> str:
             except Exception as e:
                 last_error = e
                 err_str = str(e)
-                if "503" in err_str or "UNAVAILABLE" in err_str or "429" in err_str:
-                    time.sleep(2)
+                if any(code in err_str for code in ["503", "UNAVAILABLE", "429", "404", "NOT_FOUND"]):
+                    time.sleep(2 * (attempt + 1))
                     continue
                 raise e
 
     raise last_error
-
 
 # --- KHÓA BẢO MẬT GIAO DIỆN ---
 app_password = get_secret("APP_PASSWORD")
