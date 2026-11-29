@@ -20,6 +20,14 @@ Bạn là Cao Anh Hùng — người sáng tạo nội dung về chữa lành, c
 Giọng văn: Ấm áp, chân thành, sâu sắc, mộc mạc, gần gũi đời thường, không giáo điều hay sáo rỗng, giúp người đọc chậm lại và tìm thấy sự bình yên nội tâm.
 """
 
+CONTENT_PILLARS = {
+    "Tất cả (Ngẫu nhiên theo Trend)": "Tổng hợp các chủ đề chánh niệm, chữa lành, mệt mỏi số và cân bằng cảm xúc đời thường.",
+    "Trục 1: Mệt mỏi số & Tái tạo năng lượng": "Tập trung vào giải độc màn hình, thoát khỏi sự quá tải thông tin, mạng xã hội, giấc ngủ sâu và sự nghỉ ngơi thực sự cho tâm trí.",
+    "Trục 2: Chánh niệm giữa áp lực công việc": "Tập trung vào sự bình tĩnh nơi công sở, buông bỏ chủ nghĩa cầu toàn, làm việc tỉnh thức và không đánh mất mình trong guồng quay KPI.",
+    "Trục 3: Triết lý Khắc kỷ (Stoicism) đời thường": "Tập trung vào phân biệt điều kiểm soát được và không kiểm soát được, đối diện nghịch cảnh điềm tĩnh và rèn luyện nội lực vững vàng.",
+    "Trục 4: Kết nối sâu sắc với bản thân & người thân": "Tập trung vào lắng nghe nội tâm, chữa lành đứa trẻ bên trong, hiện diện trọn vẹn bên gia đình và thiết lập ranh giới lành mạnh.",
+}
+
 
 def get_secret(key: str, default: str = "") -> str:
     try:
@@ -124,13 +132,16 @@ def search_unsplash_image(keyword: str) -> str:
     return ""
 
 
-# --- GỢI Ý 5 CHỦ ĐỀ TREND ---
-def suggest_trending_topics():
+# --- GỢI Ý 5 CHỦ ĐỀ THEO TRỤC NỘI DUNG ---
+def suggest_trending_topics(pillar_name: str, pillar_desc: str):
     today_str = date.today().strftime("%d/%m/%Y")
     prompt = f"""
-    Hôm nay là ngày {today_str}. Hãy đóng vai chuyên gia tâm lý và người sáng tạo nội dung chánh niệm.
-    Dựa trên nhịp sống, tâm lý xã hội phổ biến của người Việt ở thời điểm hiện tại trong năm (áp lực công việc, mệt mỏi số, kiệt sức, kết nối gia đình, tìm lại bình yên nội tâm), hãy đề xuất 5 ý tưởng chủ đề bài viết sâu sắc, chạm cảm xúc, phù hợp với thương hiệu 'Cao Anh Hùng Healing'.
-    Yêu cầu: Mỗi chủ đề viết thành một câu gợi mở ngắn gọn (10-18 từ), không đánh số thứ tự, trả về đúng 5 dòng.
+    Hôm nay là ngày {today_str}. Hãy đóng vai chuyên gia tâm lý và người sáng tạo nội dung chánh niệm cho thương hiệu 'Cao Anh Hùng Healing'.
+    Hãy đề xuất 5 ý tưởng chủ đề bài viết sâu sắc, chạm cảm xúc, BÁM SÁT định hướng sau:
+    - Trục nội dung: {pillar_name}
+    - Trọng tâm khai thác: {pillar_desc}
+
+    Yêu cầu: Mỗi chủ đề viết thành một câu gợi mở ngắn gọn, giàu chất thơ (10-18 từ), không đánh số thứ tự, trả về đúng 5 dòng.
     """
     try:
         raw_text = call_gemini_with_fallback(prompt)
@@ -161,10 +172,11 @@ def _parse_json_safe(raw_text: str):
 
 
 # --- TẠO NỘI DUNG TÁCH RIÊNG FACEBOOK & SUBSTACK ---
-def generate_posts(topic: str, num_posts: int):
+def generate_posts(topic: str, pillar_name: str, num_posts: int):
     # 1. Lệnh gọi riêng cho Facebook (180 - 250 chữ)
     fb_prompt = f"""
     {BRAND_PROMPT}
+    Trục nội dung định hướng: {pillar_name}
     Chủ đề gốc: {topic}
     Hãy viết CHÍNH XÁC {num_posts} bài đăng Facebook (mỗi bài khai thác một góc nhìn khác nhau).
     Yêu cầu:
@@ -178,6 +190,7 @@ def generate_posts(topic: str, num_posts: int):
     # 2. Lệnh gọi riêng cho Substack (bắt buộc 800 - 1.100 chữ)
     sub_prompt = f"""
     {BRAND_PROMPT}
+    Trục nội dung định hướng: {pillar_name}
     Chủ đề gốc: {topic}
     Hãy viết CHÍNH XÁC {num_posts} bài bản tin chuyên sâu cho Substack (mỗi bài khai thác một khía cạnh khác nhau).
     Yêu cầu BẮT BUỘC về độ dài và cấu trúc cho MỖI bài:
@@ -215,14 +228,22 @@ if "generated_posts" not in st.session_state:
 if "next_schedule_date" not in st.session_state:
     st.session_state["next_schedule_date"] = date.today()
 
-top_c1, top_c2, _ = st.columns([1.3, 1.5, 2])
-with top_c1:
-    if st.button("💡 Gợi ý 5 chủ đề Trend hôm nay"):
-        with st.spinner("Đang phân tích xu hướng tâm lý..."):
-            st.session_state["suggested_topics"] = suggest_trending_topics()
-
-with top_c2:
-    if st.button("📅 Lấy ngày trống tiếp theo từ Sheet"):
+# Thanh chọn Trục nội dung & Công cụ nhanh
+p_col, b1_col, b2_col = st.columns([2.2, 1.3, 1.5])
+with p_col:
+    selected_pillar = st.selectbox(
+        "🎯 Chọn Trục nội dung (Content Pillar):",
+        options=list(CONTENT_PILLARS.keys()),
+        label_visibility="collapsed",
+    )
+with b1_col:
+    if st.button("💡 Gợi ý 5 chủ đề theo Trục", use_container_width=True):
+        with st.spinner(f"Đang tìm ý tưởng cho {selected_pillar}..."):
+            st.session_state["suggested_topics"] = suggest_trending_topics(
+                selected_pillar, CONTENT_PILLARS[selected_pillar]
+            )
+with b2_col:
+    if st.button("📅 Lấy ngày trống tiếp theo", use_container_width=True):
         with st.spinner("Đang kiểm tra lịch trên Google Sheets..."):
             try:
                 next_d = get_next_available_date()
@@ -230,6 +251,8 @@ with top_c2:
                 st.toast(f"Đã cập nhật ngày trống tiếp theo: {next_d.strftime('%d/%m/%Y')}", icon="✅")
             except Exception as e:
                 st.error(f"Không đọc được ngày từ Sheet: {e}")
+
+st.caption(f"📌 **Định hướng đang chọn:** {CONTENT_PILLARS[selected_pillar]}")
 
 if st.session_state["suggested_topics"]:
     st.markdown("**Chọn nhanh một chủ đề gợi ý:**")
@@ -261,7 +284,7 @@ if submitted:
     else:
         with st.spinner("Đang viết bài Facebook & bài luận chuyên sâu Substack (800-1.100 chữ)..."):
             try:
-                posts = generate_posts(topic_input.strip(), int(num_posts))
+                posts = generate_posts(topic_input.strip(), selected_pillar, int(num_posts))
                 for p in posts:
                     p["image_url"] = search_unsplash_image(p.get("image_keyword", "nature peace"))
                     day_offset = p.get("_day_idx", 0)
