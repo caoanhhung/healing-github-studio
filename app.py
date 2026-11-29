@@ -124,7 +124,6 @@ def _parse_json_safe(raw_text: str):
 def generate_posts(topic: str, num_posts: int):
     api_key = get_secret("GEMINI_API_KEY")
     client = genai.Client(api_key=api_key)
-    all_posts = []
 
     # 1. Lệnh gọi riêng cho Facebook (180 - 250 chữ)
     fb_prompt = f"""
@@ -141,7 +140,7 @@ def generate_posts(topic: str, num_posts: int):
         model="gemini-2.5-flash",
         contents=fb_prompt,
     )
-    all_posts.extend(_parse_json_safe(fb_res.text))
+    fb_posts = _parse_json_safe(fb_res.text)
 
     # 2. Lệnh gọi riêng cho Substack (bắt buộc 800 - 1.100 chữ)
     sub_prompt = f"""
@@ -162,9 +161,19 @@ def generate_posts(topic: str, num_posts: int):
         model="gemini-2.5-flash",
         contents=sub_prompt,
     )
-    all_posts.extend(_parse_json_safe(sub_res.text))
+    sub_posts = _parse_json_safe(sub_res.text)
 
-    return all_posts
+    # Xếp xen kẽ từng cặp (Facebook + Substack) theo từng ngày
+    paired_posts = []
+    for i in range(max(len(fb_posts), len(sub_posts))):
+        if i < len(fb_posts):
+            fb_posts[i]["_day_idx"] = i
+            paired_posts.append(fb_posts[i])
+        if i < len(sub_posts):
+            sub_posts[i]["_day_idx"] = i
+            paired_posts.append(sub_posts[i])
+
+    return paired_posts
 
 
 # --- GIAO DIỆN CHÍNH ---
@@ -192,13 +201,15 @@ with st.form("create_content_form"):
         value=st.session_state.get("selected_topic", ""),
         placeholder="Ví dụ: Ảo Ảnh Kết Nối Giữa Dòng Chảy Số...",
     )
-    c1, c2, c3 = st.columns(3)
+    c1, c2, c3, c4 = st.columns(4)
     with c1:
         num_posts = st.number_input("Số cặp bài (FB + Substack):", min_value=1, max_value=5, value=1)
     with c2:
         start_date = st.date_input("Ngày bắt đầu đăng:", value=date.today())
     with c3:
-        default_time = st.text_input("Giờ đăng mặc định (HH:MM):", value="20:00")
+        fb_default_time = st.text_input("Giờ đăng Facebook:", value="08:00")
+    with c4:
+        sub_default_time = st.text_input("Giờ đăng Substack:", value="20:00")
 
     submitted = st.form_submit_button("✨ Tạo nội dung & Ảnh tự động", type="primary")
 
@@ -209,11 +220,15 @@ if submitted:
         with st.spinner("Đang viết bài Facebook & bài luận chuyên sâu Substack (800-1.100 chữ)..."):
             try:
                 posts = generate_posts(topic_input.strip(), int(num_posts))
-                for i, p in enumerate(posts):
+                for p in posts:
                     p["image_url"] = search_unsplash_image(p.get("image_keyword", "nature peace"))
-                    day_offset = i // 2
+                    day_offset = p.get("_day_idx", 0)
                     p["schedule_date"] = (start_date + timedelta(days=day_offset)).strftime("%Y-%m-%d")
-                    p["schedule_time"] = default_time
+                    p["schedule_time"] = (
+                        fb_default_time.strip()
+                        if p.get("platform", "").lower() == "facebook"
+                        else sub_default_time.strip()
+                    )
                 st.session_state["generated_posts"] = posts
                 st.success(f"Đã tạo xong {len(posts)} bài viết!")
             except Exception as e:
