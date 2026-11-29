@@ -1,3 +1,111 @@
+import os
+import json
+import requests
+import gspread
+import streamlit as st
+from datetime import date, timedelta
+from google import genai
+from google.oauth2.service_account import Credentials
+
+# --- CẤU HÌNH TRANG ---
+st.set_page_config(
+    page_title="Cao Anh Hùng Healing — Content Studio",
+    page_icon="🌿",
+    layout="wide",
+)
+
+BRAND_PROMPT = """
+Bạn là Cao Anh Hùng — người sáng tạo nội dung về chữa lành, chánh niệm (mindfulness), tâm lý học ứng dụng và triết lý khắc kỷ (Stoicism).
+Giọng văn: Ấm áp, chân thành, sâu sắc, mộc mạc, gần gũi đời thường, không giáo điều hay sáo rỗng, giúp người đọc chậm lại và tìm thấy sự bình yên nội tâm.
+"""
+
+
+def get_secret(key: str, default: str = "") -> str:
+    try:
+        if key in st.secrets:
+            return str(st.secrets[key]).strip()
+    except Exception:
+        pass
+    return os.getenv(key, default).strip()
+
+
+# --- KHÓA BẢO MẬT GIAO DIỆN ---
+app_password = get_secret("APP_PASSWORD")
+if app_password:
+    if not st.session_state.get("authenticated", False):
+        st.title("🔒 Cao Anh Hùng Healing Studio")
+        pwd = st.text_input("Nhập mật khẩu truy cập:", type="password")
+        if st.button("Đăng nhập"):
+            if pwd == app_password:
+                st.session_state["authenticated"] = True
+                st.rerun()
+            else:
+                st.error("Sai mật khẩu!")
+        st.stop()
+
+
+# --- KẾT NỐI GOOGLE SHEETS ---
+def get_gsheet():
+    scopes = [
+        "https://www.googleapis.com/auth/spreadsheets",
+        "https://www.googleapis.com/auth/drive",
+    ]
+    creds_raw = get_secret("GOOGLE_CREDENTIALS_JSON")
+    if not creds_raw:
+        raise ValueError("Chưa cấu hình GOOGLE_CREDENTIALS_JSON trong Secrets.")
+    creds = Credentials.from_service_account_info(json.loads(creds_raw), scopes=scopes)
+    client = gspread.authorize(creds)
+    sheet_id = get_secret("GOOGLE_SHEET_ID")
+    return client.open_by_key(sheet_id).sheet1
+
+
+# --- TÌM ẢNH UNSPLASH ---
+def search_unsplash_image(keyword: str) -> str:
+    access_key = get_secret("UNSPLASH_ACCESS_KEY")
+    if not access_key:
+        return ""
+    try:
+        url = "https://api.unsplash.com/photos/random"
+        params = {
+            "query": keyword or "peaceful nature sunlight",
+            "orientation": "landscape",
+            "client_id": access_key,
+        }
+        res = requests.get(url, params=params, timeout=10)
+        if res.status_code == 200:
+            return res.json().get("urls", {}).get("regular", "")
+    except Exception:
+        pass
+    return ""
+
+
+# --- GỢI Ý 5 CHỦ ĐỀ TREND ---
+def suggest_trending_topics():
+    api_key = get_secret("GEMINI_API_KEY")
+    client = genai.Client(api_key=api_key)
+    today_str = date.today().strftime("%d/%m/%Y")
+    prompt = f"""
+    Hôm nay là ngày {today_str}. Hãy đóng vai chuyên gia tâm lý và người sáng tạo nội dung chánh niệm.
+    Dựa trên nhịp sống, tâm lý xã hội phổ biến của người Việt ở thời điểm hiện tại trong năm (áp lực công việc, mệt mỏi số, kiệt sức, kết nối gia đình, tìm lại bình yên nội tâm), hãy đề xuất 5 ý tưởng chủ đề bài viết sâu sắc, chạm cảm xúc, phù hợp với thương hiệu 'Cao Anh Hùng Healing'.
+    Yêu cầu: Mỗi chủ đề viết thành một câu gợi mở ngắn gọn (10-18 từ), không đánh số thứ tự, trả về đúng 5 dòng.
+    """
+    try:
+        res = client.models.generate_content(
+            model="gemini-2.5-flash",
+            contents=prompt,
+        )
+        lines = [
+            line.strip().lstrip("-•*12345. ")
+            for line in res.text.strip().splitlines()
+            if line.strip()
+        ]
+        return lines[:5]
+    except Exception as e:
+        st.error(f"Không thể lấy gợi ý lúc này: {e}")
+        return []
+
+
+# --- BÓC TÁCH JSON AN TOÀN ---
 def _parse_json_safe(raw_text: str):
     cleaned = raw_text.strip()
     if cleaned.startswith("```"):
@@ -12,6 +120,7 @@ def _parse_json_safe(raw_text: str):
     return json.loads(cleaned)
 
 
+# --- TẠO NỘI DUNG TÁCH RIÊNG FACEBOOK & SUBSTACK ---
 def generate_posts(topic: str, num_posts: int):
     api_key = get_secret("GEMINI_API_KEY")
     client = genai.Client(api_key=api_key)
@@ -25,7 +134,7 @@ def generate_posts(topic: str, num_posts: int):
     Yêu cầu:
     - Độ dài mỗi bài: 180 - 250 chữ, chia 3-4 đoạn ngắn dễ đọc trên điện thoại.
     - Kết thúc bằng 1 câu hỏi nhẹ nhàng gợi mở tương tác.
-    - Trả về CHỈ mảng JSON hợp lệ gồm {num_posts} phần tử theo cấu trúc:
+    - Trả về CHỈ mảng JSON hợp lệ (không thêm lời dẫn) gồm {num_posts} phần tử theo cấu trúc:
       [{{"platform": "Facebook", "title": "Tiêu đề ngắn gọn", "hook": "Câu mở đầu chạm cảm xúc", "content": "Nội dung bài Facebook", "tags": "#CaoAnhHungHealing #ChuaLanh #ChanhNiem", "image_keyword": "2-3 từ khóa tiếng Anh tìm ảnh thiên nhiên"}}]
     """
     fb_res = client.models.generate_content(
@@ -46,7 +155,7 @@ def generate_posts(topic: str, num_posts: int):
       2. NHÌN SÂU VÀO GỐC RỄ: Phân tích tâm lý hoặc triết lý sống (chánh niệm / Stoicism) đằng sau vấn đề một cách thấu cảm.
       3. ĐIỂM TỰA BÌNH YÊN: Góc nhìn chuyển hóa giúp người đọc thả lỏng và nhìn sự việc sáng suốt hơn.
       4. THỰC HÀNH NHỎ HÔM NAY: 1-2 gợi ý ứng dụng thực tế ngay trong ngày và lời chào ấm áp từ Cao Anh Hùng.
-    - Trả về CHỈ mảng JSON hợp lệ gồm {num_posts} phần tử theo cấu trúc:
+    - Trả về CHỈ mảng JSON hợp lệ (không thêm lời dẫn) gồm {num_posts} phần tử theo cấu trúc:
       [{{"platform": "Substack", "title": "Tiêu đề giàu chất văn", "hook": "Subtitle 1-2 dòng gợi mở sâu sắc", "content": "Nội dung đầy đủ 800-1100 chữ", "tags": "", "image_keyword": "2-3 từ khóa tiếng Anh tìm ảnh thiên nhiên"}}]
     """
     sub_res = client.models.generate_content(
@@ -56,3 +165,127 @@ def generate_posts(topic: str, num_posts: int):
     all_posts.extend(_parse_json_safe(sub_res.text))
 
     return all_posts
+
+
+# --- GIAO DIỆN CHÍNH ---
+st.title("🌿 Cao Anh Hùng Healing — Content Studio")
+st.caption("Hệ thống sáng tạo nội dung & lên lịch tự động đa kênh (Facebook & Substack)")
+
+if "suggested_topics" not in st.session_state:
+    st.session_state["suggested_topics"] = []
+if "generated_posts" not in st.session_state:
+    st.session_state["generated_posts"] = []
+
+if st.button("💡 Gợi ý 5 chủ đề Trend hôm nay"):
+    with st.spinner("Đang phân tích xu hướng tâm lý..."):
+        st.session_state["suggested_topics"] = suggest_trending_topics()
+
+if st.session_state["suggested_topics"]:
+    st.markdown("**Chọn nhanh một chủ đề gợi ý:**")
+    for idx, t in enumerate(st.session_state["suggested_topics"]):
+        if st.button(f"👉 {t}", key=f"topic_btn_{idx}"):
+            st.session_state["selected_topic"] = t
+
+with st.form("create_content_form"):
+    topic_input = st.text_input(
+        "Chủ đề bài viết:",
+        value=st.session_state.get("selected_topic", ""),
+        placeholder="Ví dụ: Ảo Ảnh Kết Nối Giữa Dòng Chảy Số...",
+    )
+    c1, c2, c3 = st.columns(3)
+    with c1:
+        num_posts = st.number_input("Số cặp bài (FB + Substack):", min_value=1, max_value=5, value=1)
+    with c2:
+        start_date = st.date_input("Ngày bắt đầu đăng:", value=date.today())
+    with c3:
+        default_time = st.text_input("Giờ đăng mặc định (HH:MM):", value="20:00")
+
+    submitted = st.form_submit_button("✨ Tạo nội dung & Ảnh tự động", type="primary")
+
+if submitted:
+    if not topic_input.strip():
+        st.warning("Vui lòng nhập hoặc chọn một chủ đề!")
+    else:
+        with st.spinner("Đang viết bài Facebook & bài luận chuyên sâu Substack (800-1.100 chữ)..."):
+            try:
+                posts = generate_posts(topic_input.strip(), int(num_posts))
+                for i, p in enumerate(posts):
+                    p["image_url"] = search_unsplash_image(p.get("image_keyword", "nature peace"))
+                    day_offset = i // 2
+                    p["schedule_date"] = (start_date + timedelta(days=day_offset)).strftime("%Y-%m-%d")
+                    p["schedule_time"] = default_time
+                st.session_state["generated_posts"] = posts
+                st.success(f"Đã tạo xong {len(posts)} bài viết!")
+            except Exception as e:
+                st.error(f"Lỗi khi tạo nội dung: {e}")
+
+if st.session_state["generated_posts"]:
+    st.divider()
+    st.subheader("📝 Xem trước & Chỉnh sửa trước khi lên lịch")
+
+    posts_to_keep = []
+    for idx, post in enumerate(st.session_state["generated_posts"]):
+        st.markdown("---")
+        h_col1, h_col2 = st.columns([4, 1])
+        with h_col1:
+            st.markdown(f"### [{post['platform']}] Bài #{idx + 1}")
+        with h_col2:
+            remove = st.checkbox("🗑️ Hủy bài này", key=f"del_{idx}")
+
+        if remove:
+            continue
+
+        p_col1, p_col2 = st.columns([2, 1])
+        with p_col1:
+            post["title"] = st.text_input("Tiêu đề:", value=post.get("title", ""), key=f"title_{idx}")
+            post["hook"] = st.text_input("Hook / Subtitle:", value=post.get("hook", ""), key=f"hook_{idx}")
+            word_count = len(post.get("content", "").split())
+            post["content"] = st.text_area(
+                f"Nội dung ({word_count} từ):",
+                value=post.get("content", ""),
+                height=260 if post["platform"] == "Substack" else 160,
+                key=f"content_{idx}",
+            )
+            post["tags"] = st.text_input("Hashtags:", value=post.get("tags", ""), key=f"tags_{idx}")
+
+        with p_col2:
+            d_col, t_col = st.columns(2)
+            with d_col:
+                post["schedule_date"] = st.text_input(
+                    "Ngày (YYYY-MM-DD):", value=post.get("schedule_date", ""), key=f"date_{idx}"
+                )
+            with t_col:
+                post["schedule_time"] = st.text_input(
+                    "Giờ (HH:MM):", value=post.get("schedule_time", ""), key=f"time_{idx}"
+                )
+            post["image_url"] = st.text_input(
+                "Link ảnh:", value=post.get("image_url", ""), key=f"img_{idx}"
+            )
+            if post["image_url"]:
+                st.image(post["image_url"])
+
+        posts_to_keep.append(post)
+
+    if posts_to_keep:
+        if st.button("🚀 Lưu TẤT CẢ vào Google Sheets", type="primary"):
+            with st.spinner("Đang đẩy lịch đăng lên Google Sheets..."):
+                try:
+                    sheet = get_gsheet()
+                    rows_to_append = []
+                    for p in posts_to_keep:
+                        rows_to_append.append([
+                            "Approved",
+                            p["schedule_date"],
+                            p["schedule_time"],
+                            p["platform"],
+                            p["title"],
+                            p["hook"],
+                            p["content"],
+                            p["tags"],
+                            p["image_url"],
+                        ])
+                    sheet.append_rows(rows_to_append)
+                    st.success(f"✅ Đã lưu thành công {len(rows_to_append)} bài lên Google Sheets!")
+                    st.session_state["generated_posts"] = []
+                except Exception as e:
+                    st.error(f"Lỗi khi lưu Google Sheets: {e}")
