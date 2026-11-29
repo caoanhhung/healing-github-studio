@@ -7,6 +7,7 @@ import requests
 import gspread
 import streamlit as st
 from datetime import date, datetime, timedelta
+from concurrent.futures import ThreadPoolExecutor
 from google import genai
 from google.oauth2.service_account import Credentials
 
@@ -133,6 +134,14 @@ def search_unsplash_image(keyword: str) -> str:
     return ""
 
 
+def attach_images_parallel(posts: list):
+    with ThreadPoolExecutor(max_workers=6) as executor:
+        keywords = [p.get("image_keyword", "nature peace") for p in posts]
+        urls = list(executor.map(search_unsplash_image, keywords))
+        for p, url in zip(posts, urls):
+            p["image_url"] = url
+
+
 # --- GỢI Ý CHỦ ĐỀ THEO TRỤC NỘI DUNG ---
 def suggest_trending_topics(pillar_name: str, pillar_desc: str, count: int = 5):
     today_str = date.today().strftime("%d/%m/%Y")
@@ -173,16 +182,21 @@ def _parse_json_safe(raw_text: str):
     return json.loads(cleaned, strict=False)
 
 
-# --- TẠO NỘI DUNG TÁCH RIÊNG FACEBOOK & SUBSTACK ---
-def generate_posts(topic: str, pillar_name: str, num_posts: int):
-    # Chia nhỏ theo từng lô tối đa 4 cặp để tránh vượt giới hạn token khi tạo nhiều bài Substack dài
+# --- TẠO NỘI DUNG TÁCH RIÊNG FACEBOOK & SUBSTACK (CÓ CẬP NHẬT PROGRESS BAR LIÊN TỤC) ---
+def generate_posts(topic: str, pillar_name: str, num_posts: int, progress_cb=None):
     all_paired = []
-    chunk_size = 4
+    chunk_size = 2  # Chia lô nhỏ 2 cặp/lần để thanh tiến trình cập nhật liên tục mỗi vài giây
     remaining = num_posts
     day_counter = 0
 
     while remaining > 0:
         batch_n = min(chunk_size, remaining)
+
+        if progress_cb:
+            progress_cb(
+                f"✍️ [{pillar_name.split(':')[0]}] Đang viết {batch_n} bài Facebook (cặp {day_counter + 1}–{day_counter + batch_n}/{num_posts})...",
+                batch_n * 0.35,
+            )
 
         # 1. Lệnh gọi riêng cho Facebook (180 - 250 chữ)
         fb_prompt = f"""
@@ -197,6 +211,12 @@ def generate_posts(topic: str, pillar_name: str, num_posts: int):
           [{{"platform": "Facebook", "title": "Tiêu đề ngắn gọn", "hook": "Câu mở đầu chạm cảm xúc", "content": "Nội dung bài Facebook", "tags": "#CaoAnhHungHealing #ChuaLanh #ChanhNiem", "image_keyword": "2-3 từ khóa tiếng Anh tìm ảnh thiên nhiên"}}]
         """
         fb_posts = _parse_json_safe(call_gemini_with_fallback(fb_prompt))
+
+        if progress_cb:
+            progress_cb(
+                f"📖 [{pillar_name.split(':')[0]}] Đang viết {batch_n} bài luận chuyên sâu Substack 800–1.100 chữ (cặp {day_counter + 1}–{day_counter + batch_n}/{num_posts})...",
+                batch_n * 0.65,
+            )
 
         # 2. Lệnh gọi riêng cho Substack (bắt buộc 800 - 1.100 chữ)
         sub_prompt = f"""
@@ -264,7 +284,6 @@ if "single_date" not in st.session_state:
 if "batch_date" not in st.session_state:
     st.session_state["batch_date"] = st.session_state["next_schedule_date"]
 
-# Nút đồng bộ ngày trống toàn cục (cập nhật đồng thời cả 2 tab)
 if st.button("📅 Đồng bộ ngày trống tiếp theo từ Google Sheets"):
     with st.spinner("Đang kiểm tra lịch trên Google Sheets..."):
         try:
@@ -330,22 +349,34 @@ with tab_single:
         if not topic_input.strip():
             st.warning("Vui lòng nhập hoặc chọn một chủ đề!")
         else:
-            with st.spinner("Đang viết bài Facebook & bài luận chuyên sâu Substack (800-1.100 chữ)..."):
-                try:
-                    posts = generate_posts(topic_input.strip(), selected_pillar, int(num_posts))
-                    for p in posts:
-                        p["image_url"] = search_unsplash_image(p.get("image_keyword", "nature peace"))
-                        day_offset = p.get("_day_idx", 0)
-                        p["schedule_date"] = (start_date + timedelta(days=day_offset)).strftime("%Y-%m-%d")
-                        p["schedule_time"] = (
-                            fb_default_time.strip()
-                            if p.get("platform", "").lower() == "facebook"
-                            else sub_default_time.strip()
-                        )
-                    st.session_state["generated_posts"] = posts
-                    st.success(f"Đã tạo xong {len(posts)} bài viết!")
-                except Exception as e:
-                    st.error(f"Lỗi khi tạo nội dung: {e}")
+            progress_bar = st.progress(0, text="🚀 Bắt đầu khởi tạo nội dung...")
+            completed_units = 0.0
+            total_units = float(num_posts) + 0.5
+
+            def on_single_progress(msg: str, delta: float):
+                nonlocal completed_units
+                pct = min(95, int((completed_units / total_units) * 100))
+                progress_bar.progress(pct, text=f"{pct}% — {msg}")
+                completed_units += delta
+
+            try:
+                posts = generate_posts(topic_input.strip(), selected_pillar, int(num_posts), on_single_progress)
+                progress_bar.progress(95, text="95% — 🖼️ Đang tìm ảnh Unsplash phù hợp cho các bài...")
+                attach_images_parallel(posts)
+
+                for p in posts:
+                    day_offset = p.get("_day_idx", 0)
+                    p["schedule_date"] = (start_date + timedelta(days=day_offset)).strftime("%Y-%m-%d")
+                    p["schedule_time"] = (
+                        fb_default_time.strip()
+                        if p.get("platform", "").lower() == "facebook"
+                        else sub_default_time.strip()
+                    )
+                progress_bar.progress(100, text="100% — ✅ Hoàn tất!")
+                st.session_state["generated_posts"] = posts
+                st.success(f"Đã tạo xong {len(posts)} bài viết!")
+            except Exception as e:
+                st.error(f"Lỗi khi tạo nội dung: {e}")
 
 
 # ==========================================
@@ -404,23 +435,32 @@ with tab_ratio:
             try:
                 alloc = allocate_counts_by_ratio(int(total_pairs_batch), ratio_inputs)
                 day_buckets = []
-                progress_bar = st.progress(0, text="Đang khởi tạo kế hoạch đa trục...")
                 active_pillars = [(k, v) for k, v in alloc.items() if v > 0]
 
-                for step_idx, (p_name, count) in enumerate(active_pillars):
-                    progress_bar.progress(
-                        int((step_idx / len(active_pillars)) * 100),
-                        text=f"Đang viết {count} cặp bài cho {p_name}...",
-                    )
+                total_units = float(total_pairs_batch) + len(active_pillars) * 0.25 + 1.0
+                completed_units = 0.0
+                progress_bar = st.progress(0, text="0% — 🚀 Đang khởi tạo kế hoạch đa trục...")
+
+                def on_batch_progress(msg: str, delta: float):
+                    nonlocal completed_units
+                    pct = min(90, int((completed_units / total_units) * 100))
+                    progress_bar.progress(pct, text=f"{pct}% — {msg}")
+                    completed_units += delta
+
+                for p_name, count in active_pillars:
+                    on_batch_progress(f"💡 Đang lên ý tưởng chủ đề cho {p_name}...", 0.25)
                     topics = suggest_trending_topics(p_name, CONTENT_PILLARS[p_name], count)
                     topic_seed = " ; ".join(topics[:count]) if topics else p_name
-                    generated = generate_posts(topic_seed, p_name, count)
+
+                    generated = generate_posts(topic_seed, p_name, count, on_batch_progress)
 
                     for idx_pair in range(0, len(generated), 2):
                         pair_slice = generated[idx_pair : idx_pair + 2]
-                        for item in pair_slice:
-                            item["image_url"] = search_unsplash_image(item.get("image_keyword", "nature peace"))
                         day_buckets.append(pair_slice)
+
+                progress_bar.progress(92, text="92% — 🖼️ Đang tải đồng loạt ảnh Unsplash cho toàn bộ bài viết...")
+                all_items_flat = [item for pair in day_buckets for item in pair]
+                attach_images_parallel(all_items_flat)
 
                 random.shuffle(day_buckets)
 
@@ -436,7 +476,7 @@ with tab_ratio:
                         )
                         final_batch_posts.append(item)
 
-                progress_bar.progress(100, text="Hoàn tất!")
+                progress_bar.progress(100, text="100% — ✅ Hoàn tất trọn bộ!")
                 st.session_state["generated_posts"] = final_batch_posts
                 st.success(f"✅ Đã tạo trọn bộ {len(final_batch_posts)} bài viết phân bổ đúng tỷ lệ 4 trục!")
             except Exception as e:
