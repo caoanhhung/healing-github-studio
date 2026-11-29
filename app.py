@@ -1,4 +1,5 @@
 import os
+import time
 import json
 import requests
 import gspread
@@ -27,6 +28,32 @@ def get_secret(key: str, default: str = "") -> str:
     except Exception:
         pass
     return os.getenv(key, default).strip()
+
+
+# --- GỌI GEMINI THÔNG MINH (TỰ ĐỘNG RETRY & FALLBACK KHI GẶP LỖI 503) ---
+def call_gemini_with_fallback(prompt: str) -> str:
+    api_key = get_secret("GEMINI_API_KEY")
+    client = genai.Client(api_key=api_key)
+    models_to_try = ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
+    last_error = None
+
+    for model_name in models_to_try:
+        for attempt in range(2):
+            try:
+                res = client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                )
+                return res.text
+            except Exception as e:
+                last_error = e
+                err_str = str(e)
+                if "503" in err_str or "UNAVAILABLE" in err_str or "429" in err_str:
+                    time.sleep(2)
+                    continue
+                raise e
+
+    raise last_error
 
 
 # --- KHÓA BẢO MẬT GIAO DIỆN ---
@@ -99,8 +126,6 @@ def search_unsplash_image(keyword: str) -> str:
 
 # --- GỢI Ý 5 CHỦ ĐỀ TREND ---
 def suggest_trending_topics():
-    api_key = get_secret("GEMINI_API_KEY")
-    client = genai.Client(api_key=api_key)
     today_str = date.today().strftime("%d/%m/%Y")
     prompt = f"""
     Hôm nay là ngày {today_str}. Hãy đóng vai chuyên gia tâm lý và người sáng tạo nội dung chánh niệm.
@@ -108,13 +133,10 @@ def suggest_trending_topics():
     Yêu cầu: Mỗi chủ đề viết thành một câu gợi mở ngắn gọn (10-18 từ), không đánh số thứ tự, trả về đúng 5 dòng.
     """
     try:
-        res = client.models.generate_content(
-            model="gemini-2.5-flash",
-            contents=prompt,
-        )
+        raw_text = call_gemini_with_fallback(prompt)
         lines = [
             line.strip().lstrip("-•*12345. ")
-            for line in res.text.strip().splitlines()
+            for line in raw_text.strip().splitlines()
             if line.strip()
         ]
         return lines[:5]
@@ -123,7 +145,7 @@ def suggest_trending_topics():
         return []
 
 
-# --- BÓC TÁCH JSON AN TOÀN (XỬ LÝ CẢ XUỐNG DÒNG THẬT BÊN TRONG CHUỖI) ---
+# --- BÓC TÁCH JSON AN TOÀN ---
 def _parse_json_safe(raw_text: str):
     cleaned = raw_text.strip()
     if cleaned.startswith("```"):
@@ -140,9 +162,6 @@ def _parse_json_safe(raw_text: str):
 
 # --- TẠO NỘI DUNG TÁCH RIÊNG FACEBOOK & SUBSTACK ---
 def generate_posts(topic: str, num_posts: int):
-    api_key = get_secret("GEMINI_API_KEY")
-    client = genai.Client(api_key=api_key)
-
     # 1. Lệnh gọi riêng cho Facebook (180 - 250 chữ)
     fb_prompt = f"""
     {BRAND_PROMPT}
@@ -154,11 +173,7 @@ def generate_posts(topic: str, num_posts: int):
     - Trả về CHỈ mảng JSON hợp lệ (không thêm lời dẫn) gồm {num_posts} phần tử theo cấu trúc:
       [{{"platform": "Facebook", "title": "Tiêu đề ngắn gọn", "hook": "Câu mở đầu chạm cảm xúc", "content": "Nội dung bài Facebook", "tags": "#CaoAnhHungHealing #ChuaLanh #ChanhNiem", "image_keyword": "2-3 từ khóa tiếng Anh tìm ảnh thiên nhiên"}}]
     """
-    fb_res = client.models.generate_content(
-        model="gemini-2.5-flash",
-        contents=fb_prompt,
-    )
-    fb_posts = _parse_json_safe(fb_res.text)
+    fb_posts = _parse_json_safe(call_gemini_with_fallback(fb_prompt))
 
     # 2. Lệnh gọi riêng cho Substack (bắt buộc 800 - 1.100 chữ)
     sub_prompt = f"""
@@ -175,13 +190,8 @@ def generate_posts(topic: str, num_posts: int):
     - Trả về CHỈ mảng JSON hợp lệ (không thêm lời dẫn) gồm {num_posts} phần tử theo cấu trúc:
       [{{"platform": "Substack", "title": "Tiêu đề giàu chất văn", "hook": "Subtitle 1-2 dòng gợi mở sâu sắc", "content": "Nội dung đầy đủ 800-1100 chữ", "tags": "", "image_keyword": "2-3 từ khóa tiếng Anh tìm ảnh thiên nhiên"}}]
     """
-    sub_res = client.models.generate_content(
-        model="gemini-2.5-flash",
-        contents=sub_prompt,
-    )
-    sub_posts = _parse_json_safe(sub_res.text)
+    sub_posts = _parse_json_safe(call_gemini_with_fallback(sub_prompt))
 
-    # Xếp xen kẽ từng cặp (Facebook + Substack) theo từng ngày
     paired_posts = []
     for i in range(max(len(fb_posts), len(sub_posts))):
         if i < len(fb_posts):
@@ -332,7 +342,6 @@ if st.session_state["generated_posts"]:
                             p["image_url"],
                         ])
                     sheet.append_rows(rows_to_append)
-                    # Tự động cộng tiếp ngày trống cho lần tạo kế tiếp
                     st.session_state["next_schedule_date"] = get_next_available_date()
                     st.success(f"✅ Đã lưu thành công {len(rows_to_append)} bài lên Google Sheets!")
                     st.session_state["generated_posts"] = []
