@@ -557,6 +557,7 @@ if st.session_state["generated_posts"]:
         posts_to_keep.append(post)
 
     if posts_to_keep:
+        if posts_to_keep:
         if st.button("🚀 Lưu TẤT CẢ vào Google Sheets", type="primary"):
             with st.spinner("Đang đẩy lịch đăng lên Google Sheets..."):
                 try:
@@ -575,11 +576,19 @@ if st.session_state["generated_posts"]:
                             p["image_url"],
                         ])
                     sheet.append_rows(rows_to_append)
+
+                    # Cập nhật ngày trống tiếp theo một cách an toàn qua session_state
                     next_d = get_next_available_date()
                     st.session_state["next_schedule_date"] = next_d
-                    st.session_state["single_date"] = next_d
-                    st.session_state["batch_date"] = next_d
-                    st.success(f"✅ Đã lưu thành công {len(rows_to_append)} bài lên Google Sheets!")
+                    for k in ["single_date", "batch_date"]:
+                        if k in st.session_state:
+                            del st.session_state[k]
+
                     st.session_state["generated_posts"] = []
+                    st.session_state["last_save_msg"] = f"✅ Đã lưu thành công {len(rows_to_append)} bài lên Google Sheets! Ngày trống tiếp theo: {next_d.strftime('%d/%m/%Y')}"
+                    st.rerun()
                 except Exception as e:
                     st.error(f"Lỗi khi lưu Google Sheets: {e}")
+
+if st.session_state.get("last_save_msg"):
+    st.success(st.session_state.pop("last_save_msg"))
