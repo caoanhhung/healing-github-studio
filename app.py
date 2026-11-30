@@ -152,26 +152,31 @@ def get_next_available_date() -> date:
 
 # --- TÌM ẢNH UNSPLASH ---
 def search_unsplash_image(keyword: str) -> str:
-    access_key = get_secret("UNSPLASH_ACCESS_KEY")
+    access_key = get_secret("UNSPLASH_ACCESS_KEY") or get_secret("UNSPLASH_API_KEY")
     if not access_key:
         return ""
-    try:
-        url = "[https://api.unsplash.com/photos/random](https://api.unsplash.com/photos/random)"
-        params = {
-            "query": keyword or "peaceful nature sunlight",
-            "orientation": "landscape",
-            "client_id": access_key,
-        }
-        res = requests.get(url, params=params, timeout=10)
-        if res.status_code == 200:
-            return res.json().get("urls", {}).get("regular", "")
-    except Exception:
-        pass
+    for q in [keyword, "peaceful nature sunlight"]:
+        try:
+            url = "https://api.unsplash.com/photos/random"
+            params = {
+                "query": q or "peaceful nature sunlight",
+                "orientation": "landscape",
+                "client_id": access_key,
+            }
+            res = requests.get(url, params=params, timeout=10)
+            if res.status_code == 200:
+                return res.json().get("urls", {}).get("regular", "")
+            if res.status_code == 403:
+                # Hết hạn mức 50 ảnh/giờ của Unsplash Demo -> dùng ảnh phong cảnh ngẫu nhiên không giới hạn
+                seed = abs(hash(f"{keyword}_{time.time()}")) % 1000
+                return f"https://picsum.photos/seed/{seed}/1200/800"
+        except Exception:
+            pass
     return ""
 
 
 def attach_images_parallel(posts: list):
-    with ThreadPoolExecutor(max_workers=6) as executor:
+    with ThreadPoolExecutor(max_workers=2) as executor:
         keywords = [p.get("image_keyword", "nature peace") for p in posts]
         urls = list(executor.map(search_unsplash_image, keywords))
         for p, url in zip(posts, urls):
