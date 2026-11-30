@@ -11,7 +11,6 @@ import streamlit as st
 from datetime import date, datetime, timedelta
 from concurrent.futures import ThreadPoolExecutor
 from google import genai
-from google.oauth2.service_account import Credentials
 
 # --- CẤU HÌNH TRANG ---
 st.set_page_config(
@@ -82,7 +81,6 @@ def _parse_json_safe(raw_text: str):
     if start != -1 and end != -1:
         cleaned = cleaned[start : end + 1]
 
-    # Xóa dấu phẩy thừa trước dấu ] hoặc }
     cleaned = re.sub(r",\s*([\]}])", r"\1", cleaned)
 
     try:
@@ -132,6 +130,7 @@ def get_gsheet():
     sheet_id = get_secret("GOOGLE_SHEET_ID")
     return client.open_by_key(sheet_id).sheet1
 
+
 # --- TỰ ĐỘNG LẤY NGÀY TRỐNG TIẾP THEO TỪ GOOGLE SHEETS ---
 def get_next_available_date() -> date:
     sheet = get_gsheet()
@@ -150,14 +149,14 @@ def get_next_available_date() -> date:
     return max_date + timedelta(days=1)
 
 
-# --- TÌM ẢNH UNSPLASH ---
+# --- TÌM ẢNH UNSPLASH (CÓ FALLBACK CHỐNG NGHẼN RATE LIMIT) ---
 def search_unsplash_image(keyword: str) -> str:
     access_key = get_secret("UNSPLASH_ACCESS_KEY") or get_secret("UNSPLASH_API_KEY")
     if not access_key:
         return ""
     for q in [keyword, "peaceful nature sunlight"]:
         try:
-            url = "https://api.unsplash.com/photos/random"
+            url = "[https://api.unsplash.com/photos/random](https://api.unsplash.com/photos/random)"
             params = {
                 "query": q or "peaceful nature sunlight",
                 "orientation": "landscape",
@@ -167,9 +166,8 @@ def search_unsplash_image(keyword: str) -> str:
             if res.status_code == 200:
                 return res.json().get("urls", {}).get("regular", "")
             if res.status_code == 403:
-                # Hết hạn mức 50 ảnh/giờ của Unsplash Demo -> dùng ảnh phong cảnh ngẫu nhiên không giới hạn
                 seed = abs(hash(f"{keyword}_{time.time()}")) % 1000
-                return f"https://picsum.photos/seed/{seed}/1200/800"
+                return f"[https://picsum.photos/seed/](https://picsum.photos/seed/){seed}/1200/800"
         except Exception:
             pass
     return ""
@@ -313,11 +311,16 @@ if st.button("📅 Đồng bộ ngày trống tiếp theo từ Google Sheets"):
         try:
             next_d = get_next_available_date()
             st.session_state["next_schedule_date"] = next_d
-            st.session_state["single_date"] = next_d
-            st.session_state["batch_date"] = next_d
-            st.success(f"✅ Đã đồng bộ ngày bắt đầu mới cho cả 2 chế độ: **{next_d.strftime('%d/%m/%Y')}**")
+            for k in ["single_date", "batch_date"]:
+                if k in st.session_state:
+                    del st.session_state[k]
+            st.session_state["last_sync_msg"] = f"✅ Đã đồng bộ ngày bắt đầu mới cho cả 2 chế độ: **{next_d.strftime('%d/%m/%Y')}**"
+            st.rerun()
         except Exception as e:
             st.error(f"Không đọc được ngày từ Sheet: {e}")
+
+if st.session_state.get("last_sync_msg"):
+    st.success(st.session_state.pop("last_sync_msg"))
 
 tab_single, tab_ratio = st.tabs([
     "🎯 Chế độ 1: Tạo theo từng Trục chủ đề",
@@ -361,7 +364,7 @@ with tab_single:
         with c1:
             num_posts = st.number_input("Số cặp bài (FB + Substack):", min_value=1, max_value=7, value=1)
         with c2:
-            start_date = st.date_input("Ngày bắt đầu đăng:", key="single_date")
+            start_date = st.date_input("Ngày bắt đầu đăng:", value=st.session_state["next_schedule_date"], key="single_date")
         with c3:
             fb_default_time = st.text_input("Giờ đăng Facebook:", value="08:00")
         with c4:
@@ -434,7 +437,7 @@ with tab_ratio:
         with rc1:
             total_pairs_batch = st.number_input("Tổng số ngày / cặp bài:", min_value=2, max_value=30, value=7)
         with rc2:
-            batch_start_date = st.date_input("Ngày bắt đầu chuỗi:", key="batch_date")
+            batch_start_date = st.date_input("Ngày bắt đầu chuỗi:", value=st.session_state["next_schedule_date"], key="batch_date")
         with rc3:
             batch_fb_time = st.text_input("Giờ đăng Facebook:", value="08:00", key="batch_fb_time")
         with rc4:
@@ -557,7 +560,6 @@ if st.session_state["generated_posts"]:
         posts_to_keep.append(post)
 
     if posts_to_keep:
-        if posts_to_keep:
         if st.button("🚀 Lưu TẤT CẢ vào Google Sheets", type="primary"):
             with st.spinner("Đang đẩy lịch đăng lên Google Sheets..."):
                 try:
@@ -577,7 +579,6 @@ if st.session_state["generated_posts"]:
                         ])
                     sheet.append_rows(rows_to_append)
 
-                    # Cập nhật ngày trống tiếp theo một cách an toàn qua session_state
                     next_d = get_next_available_date()
                     st.session_state["next_schedule_date"] = next_d
                     for k in ["single_date", "batch_date"]:
@@ -585,7 +586,10 @@ if st.session_state["generated_posts"]:
                             del st.session_state[k]
 
                     st.session_state["generated_posts"] = []
-                    st.session_state["last_save_msg"] = f"✅ Đã lưu thành công {len(rows_to_append)} bài lên Google Sheets! Ngày trống tiếp theo: {next_d.strftime('%d/%m/%Y')}"
+                    st.session_state["last_save_msg"] = (
+                        f"✅ Đã lưu thành công {len(rows_to_append)} bài lên Google Sheets! "
+                        f"Ngày trống tiếp theo: {next_d.strftime('%d/%m/%Y')}"
+                    )
                     st.rerun()
                 except Exception as e:
                     st.error(f"Lỗi khi lưu Google Sheets: {e}")
